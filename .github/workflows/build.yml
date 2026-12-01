@@ -35,6 +35,30 @@ jobs:
       - name: Sunucu betiğini kontrol et
         run: bash -n sunucu/kur.sh && shellcheck -S error sunucu/kur.sh
 
+      - name: Gizli mod ayarlarını gerçek Xray ile doğrula
+        run: |
+          gradle :app:testReleaseUnitTest --no-daemon -q
+          mkdir -p /tmp/xray && cd /tmp/xray
+          curl -fsSL -o x.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
+          unzip -oq x.zip && ./xray version | head -1
+          export XRAY_LOCATION_ASSET=/tmp/xray
+          # 1) Uygulamanın ürettiği istemci ayarları (tun girişi testte çalışmaz, kontrol için socks'a çevrilir)
+          for f in "$GITHUB_WORKSPACE"/app/build/xray-test/*.json; do
+            python3 -c "import json,sys; c=json.load(open(sys.argv[1])); c['inbounds']=[i for i in c['inbounds'] if i['protocol']!='tun']; [r.pop('inboundTag',None) for r in c['routing']['rules']]; json.dump(c,open(sys.argv[1]+'.t','w'))" "$f"
+            echo "== $f"; ./xray run -test -config "$f.t"
+          done
+          # 2) Sunucu betiğinin ürettiği sunucu ayarı
+          UUID=$(./xray uuid); KEYS=$(./xray x25519)
+          XPRIV=$(echo "$KEYS" | awk -F': *' '/^Private/{print $2; exit}')
+          XPUB=$(echo "$KEYS" | awk -F': *' '/^(Public|Password)/{print $2; exit}')
+          echo "Açık anahtar okundu: ${XPUB:0:6}…"; [ -n "$XPRIV" ] && [ -n "$XPUB" ]
+          SID=abcdef0123456789; SNI=www.microsoft.com; XRAY_PORT=443
+          sed -n '/cat > \/usr\/local\/etc\/xray\/config.json <<EOF/,/^EOF$/p' "$GITHUB_WORKSPACE/sunucu/kur.sh" | sed '1d;$d' > tpl
+          eval "cat <<EOF
+          $(cat tpl)
+          EOF" > sunucu.json
+          echo "== sunucu"; ./xray run -test -config sunucu.json
+
       - name: APK derle
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
