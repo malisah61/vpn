@@ -41,6 +41,8 @@ jobs:
           mkdir -p /tmp/xray && cd /tmp/xray
           curl -fsSL -o x.zip https://github.com/XTLS/Xray-core/releases/latest/download/Xray-linux-64.zip
           unzip -oq x.zip && ./xray version | head -1
+          # Telefondaki ülke veritabanının birebir aynısıyla test et
+          unzip -p "$GITHUB_WORKSPACE/app/libs/libv2ray.aar" assets/geoip.dat > geoip.dat
           export XRAY_LOCATION_ASSET=/tmp/xray
           # 1) Uygulamanın ürettiği istemci ayarları (tun girişi testte çalışmaz, kontrol için socks'a çevrilir)
           for f in "$GITHUB_WORKSPACE"/app/build/xray-test/*.json; do
