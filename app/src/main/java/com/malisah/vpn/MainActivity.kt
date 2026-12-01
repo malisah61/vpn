@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
         }
         findViewById<Button>(R.id.helpButton).setOnClickListener { showHelp() }
+        findViewById<Button>(R.id.testButton).setOnClickListener { testConnection() }
 
         profileSpinner.onItemSelectedListener =
             object : android.widget.AdapterView.OnItemSelectedListener {
@@ -275,13 +276,50 @@ class MainActivity : AppCompatActivity() {
         thread {
             val line = try {
                 val s = app.backend.getStatistics(app.tunnel)
-                "↓ ${human(s.totalRx())}   ↑ ${human(s.totalTx())}"
-            } catch (e: Exception) { "" }
+                var lastHs = 0L
+                for (key in s.peers()) {
+                    val p = s.peer(key) ?: continue
+                    if (p.latestHandshakeEpochMillis() > lastHs) lastHs = p.latestHandshakeEpochMillis()
+                }
+                val hs = if (lastHs <= 0L) "❌ Sunucuyla el sıkışma YOK"
+                else "✅ Son el sıkışma: ${(System.currentTimeMillis() - lastHs) / 1000} sn önce"
+                "↓ ${human(s.totalRx())}   ↑ ${human(s.totalTx())}\n$hs"
+            } catch (e: Exception) { "İstatistik okunamadı: ${e.message}" }
             val since = prefs.getLong("baglanmaZamani", 0L)
             val secs = if (since > 0) (System.currentTimeMillis() - since) / 1000 else 0
             val dur = String.format("%02d:%02d:%02d", secs / 3600, secs / 60 % 60, secs % 60)
             val name = selectedProfile()?.nameWithoutExtension ?: ""
             ui.post { detailText.text = "Profil: $name\nSüre: $dur\n$line" }
+        }
+    }
+
+    /** İnternette görünen IP adresini ve ülkeyi gösterir. Türkiye çıkıyorsa VPN çalışmıyordur. */
+    private fun testConnection() {
+        toast("Test ediliyor…")
+        thread {
+            val msg = try {
+                val conn = java.net.URL("https://ipwho.is/").openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                val body = conn.inputStream.use { it.readBytes().decodeToString() }
+                val j = org.json.JSONObject(body)
+                val country = j.optString("country", "?")
+                val ip = j.optString("ip", "?")
+                val isp = j.optJSONObject("connection")?.optString("isp", "") ?: ""
+                val verdict = if (j.optString("country_code") == "TR")
+                    "⚠️ Türkiye görünüyor: trafik VPN'den GEÇMİYOR."
+                else "✅ VPN çalışıyor, trafik yurt dışından çıkıyor."
+                "$verdict\n\nIP: $ip\nÜlke: $country\nŞirket: $isp"
+            } catch (e: Exception) {
+                if (app.tunnel.state == Tunnel.State.UP)
+                    "❌ İnternete hiç çıkılamadı. VPN açık ama sunucuya ulaşılamıyor.\n\n" +
+                        "Başka bir sunucunun dosyasını dene ya da Wi-Fi / mobil veri arasında geçiş yap.\n\n(${e.message})"
+                else "❌ İnternete çıkılamadı: ${e.message}"
+            }
+            ui.post {
+                AlertDialog.Builder(this).setTitle("Bağlantı testi").setMessage(msg)
+                    .setPositiveButton("Tamam", null).show()
+            }
         }
     }
 
