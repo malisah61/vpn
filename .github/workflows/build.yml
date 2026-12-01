@@ -44,8 +44,8 @@ jobs:
           export XRAY_LOCATION_ASSET=/tmp/xray
           # 1) Uygulamanın ürettiği istemci ayarları (tun girişi testte çalışmaz, kontrol için socks'a çevrilir)
           for f in "$GITHUB_WORKSPACE"/app/build/xray-test/*.json; do
-            python3 -c "import json,sys; c=json.load(open(sys.argv[1])); c['inbounds']=[i for i in c['inbounds'] if i['protocol']!='tun']; [r.pop('inboundTag',None) for r in c['routing']['rules']]; json.dump(c,open(sys.argv[1]+'.t','w'))" "$f"
-            echo "== $f"; ./xray run -test -config "$f.t"
+            python3 -c "import json,sys; c=json.load(open(sys.argv[1])); c['inbounds']=[i for i in c['inbounds'] if i['protocol']!='tun']; [r.pop('inboundTag',None) for r in c['routing']['rules']]; json.dump(c,open(sys.argv[2],'w'))" "$f" "/tmp/xray/test-$(basename "$f")"
+            echo "== $f"; ./xray run -test -config "/tmp/xray/test-$(basename "$f")"
           done
           # 2) Sunucu betiğinin ürettiği sunucu ayarı
           UUID=$(./xray uuid); KEYS=$(./xray x25519)
