@@ -1,8 +1,12 @@
 package com.malisah.vpn
 
+import android.Manifest
+import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -10,6 +14,7 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.InputType
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -20,33 +25,41 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.Config
-import java.io.File
+import androidx.appcompat.widget.SwitchCompat
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
-    private val app get() = application as VpnApp
     private val ui = Handler(Looper.getMainLooper())
 
     private lateinit var statusText: TextView
+    private lateinit var messageText: TextView
     private lateinit var detailText: TextView
     private lateinit var connectButton: Button
     private lateinit var profileSpinner: Spinner
+    private lateinit var profileInfo: TextView
     private lateinit var emptyHint: TextView
+    private lateinit var modeHint: TextView
+    private lateinit var bypassSwitch: SwitchCompat
+    private lateinit var modeButtons: Map<Engine.Mode, Button>
 
-    private var busy = false
-    private var profiles: List<File> = emptyList()
+    private var profiles: List<Profile> = emptyList()
+    private var mode = Engine.Mode.AUTO
+    private var tick = 0
 
-    private val profileDir by lazy { File(filesDir, "profiller").apply { mkdirs() } }
-    private val prefs by lazy { getSharedPreferences("ayarlar", MODE_PRIVATE) }
+    private val listener: () -> Unit = { render() }
 
     private val vpnPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode == RESULT_OK) connect()
-            else toast("VPN izni verilmedi")
+            if (result.resultCode == RESULT_OK) doConnect() else toast("VPN izni verilmedi")
         }
+
+    private val notifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private val pickFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -65,113 +78,126 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         statusText = findViewById(R.id.statusText)
+        messageText = findViewById(R.id.messageText)
         detailText = findViewById(R.id.detailText)
         connectButton = findViewById(R.id.connectButton)
         profileSpinner = findViewById(R.id.profileSpinner)
+        profileInfo = findViewById(R.id.profileInfo)
         emptyHint = findViewById(R.id.emptyHint)
+        modeHint = findViewById(R.id.modeHint)
+        bypassSwitch = findViewById(R.id.bypassSwitch)
+        modeButtons = mapOf(
+            Engine.Mode.AUTO to findViewById(R.id.modeAuto),
+            Engine.Mode.FAST to findViewById(R.id.modeFast),
+            Engine.Mode.STEALTH to findViewById(R.id.modeStealth),
+        )
+
+        mode = Engine.lastMode()
+        modeButtons.forEach { (m, b) ->
+            b.setOnClickListener {
+                mode = m
+                Engine.prefs().edit().putString("sonMod", m.name).apply()
+                render()
+            }
+        }
+
+        bypassSwitch.isChecked = Engine.bypassTurkey()
+        bypassSwitch.setOnCheckedChangeListener { _, checked ->
+            Engine.prefs().edit().putBoolean("turkDisinda", checked).apply()
+            if (Engine.isOn && Engine.activeMode == Engine.Mode.STEALTH) {
+                toast("Değişiklik bir sonraki bağlantıda geçerli olur")
+            }
+        }
 
         connectButton.setOnClickListener { onConnectClicked() }
-        findViewById<Button>(R.id.importFileButton).setOnClickListener {
-            pickFile.launch(arrayOf("*/*"))
-        }
         findViewById<Button>(R.id.pasteButton).setOnClickListener { showPasteDialog() }
+        findViewById<Button>(R.id.importFileButton).setOnClickListener { pickFile.launch(arrayOf("*/*")) }
         findViewById<Button>(R.id.deleteButton).setOnClickListener { deleteSelected() }
-        findViewById<Button>(R.id.alwaysOnButton).setOnClickListener {
-            startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+        findViewById<Button>(R.id.alwaysOnButton).setOnClickListener { showAlwaysOnHelp() }
+        findViewById<Button>(R.id.helpButton).setOnClickListener {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/malisah61/vpn/blob/main/SUNUCU.md")))
         }
-        findViewById<Button>(R.id.helpButton).setOnClickListener { showHelp() }
         findViewById<Button>(R.id.testButton).setOnClickListener { testConnection() }
+        findViewById<TextView>(R.id.versionText).text = runCatching {
+            "Sürüm " + packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrDefault("")
 
-        profileSpinner.onItemSelectedListener =
-            object : android.widget.AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    profiles.getOrNull(pos)?.let { prefs.edit().putString("secili", it.name).apply() }
-                    render()
-                }
-                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        profileSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                profiles.getOrNull(pos)?.let { Engine.prefs().edit().putString("sonProfil", it.id).apply() }
+                render()
             }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
 
-        // Ayar dosyası başka bir uygulamadan "Birlikte aç" ile gönderildiyse
-        intent?.data?.let { importFromUri(it) }
+        // Başka bir uygulamadan "Birlikte aç" ile .conf dosyası ya da link geldiyse
+        handleIncoming(intent)
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
 
         loadProfiles()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncoming(intent)
+    }
+
+    private fun handleIncoming(i: Intent?) {
+        val data = i?.data ?: return
+        if (data.scheme == "kalkan" || data.scheme == "vless") addProfileFromText(data.toString(), "VPN")
+        else importFromUri(data)
+    }
+
     override fun onStart() {
         super.onStart()
-        app.tunnel.listener = { ui.post { render() } }
+        Engine.addListener(listener)
         render()
         ui.post(ticker)
     }
 
     override fun onStop() {
         super.onStop()
-        app.tunnel.listener = null
+        Engine.removeListener(listener)
         ui.removeCallbacks(ticker)
     }
 
-    // ---------- Bağlantı ----------
+    // ------------------------------------------------------------ bağlantı
 
     private fun onConnectClicked() {
-        if (busy) return
-        if (app.tunnel.state == Tunnel.State.UP) {
-            disconnect()
-            return
+        when {
+            Engine.isBusy -> { Engine.disconnect(); return }
+            Engine.isOn -> { Engine.disconnect(); return }
         }
         if (selectedProfile() == null) {
-            toast("Önce bir VPN ayar dosyası ekle")
+            toast("Önce bir sunucu profili ekle")
             return
         }
         val permissionIntent = VpnService.prepare(this)
-        if (permissionIntent != null) vpnPermission.launch(permissionIntent) else connect()
+        if (permissionIntent != null) vpnPermission.launch(permissionIntent) else doConnect()
     }
 
-    private fun connect() {
-        val file = selectedProfile() ?: return
-        setBusy(true, "Bağlanıyor…")
-        thread {
-            try {
-                val config = file.inputStream().use { Config.parse(it) }
-                app.backend.setState(app.tunnel, Tunnel.State.UP, config)
-                prefs.edit().putLong("baglanmaZamani", System.currentTimeMillis()).apply()
-                ui.post { setBusy(false); toast("Bağlandı") }
-            } catch (e: Exception) {
-                ui.post {
-                    setBusy(false)
-                    showError("Bağlanılamadı", e)
-                }
-            }
-        }
+    private fun doConnect() {
+        val p = selectedProfile() ?: return
+        Engine.connect(p, mode)
     }
 
-    private fun disconnect() {
-        setBusy(true, "Bağlantı kesiliyor…")
-        thread {
-            try {
-                app.backend.setState(app.tunnel, Tunnel.State.DOWN, null)
-                ui.post { setBusy(false); toast("Bağlantı kesildi") }
-            } catch (e: Exception) {
-                ui.post { setBusy(false); showError("Kesilemedi", e) }
-            }
-        }
-    }
-
-    // ---------- Profiller ----------
+    // ------------------------------------------------------------ profiller
 
     private fun loadProfiles() {
-        profiles = profileDir.listFiles { f -> f.name.endsWith(".conf") }
-            ?.sortedBy { it.name.lowercase() } ?: emptyList()
-        val names = profiles.map { it.nameWithoutExtension }
-        profileSpinner.adapter =
-            ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-        val saved = prefs.getString("secili", null)
-        val idx = profiles.indexOfFirst { it.name == saved }
+        profiles = Profiles.list(this)
+        profileSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, profiles.map { it.name }
+        )
+        val saved = Engine.prefs().getString("sonProfil", null)
+        val idx = profiles.indexOfFirst { it.id == saved }
         if (idx >= 0) profileSpinner.setSelection(idx)
         render()
     }
 
-    private fun selectedProfile(): File? =
-        profiles.getOrNull(profileSpinner.selectedItemPosition)
+    private fun selectedProfile(): Profile? = profiles.getOrNull(profileSpinner.selectedItemPosition)
 
     private fun importFromUri(uri: Uri) {
         try {
@@ -182,7 +208,7 @@ class MainActivity : AppCompatActivity() {
                 val col = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 if (col >= 0 && c.moveToFirst()) name = c.getString(col).substringBeforeLast('.')
             }
-            saveProfile(name, text)
+            addProfileFromText(text, name)
         } catch (e: Exception) {
             showError("Dosya eklenemedi", e)
         }
@@ -190,130 +216,190 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPasteDialog() {
         val pad = (16 * resources.displayMetrics.density).toInt()
+        val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+            .primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        val looksValid = clip.trim().let { it.startsWith("kalkan://") || it.startsWith("vless://") || it.contains("[Interface]") }
+
         val nameInput = EditText(this).apply {
-            hint = "Profil adı (ör. Hollanda)"
+            hint = "Profil adı (isteğe bağlı)"
             inputType = InputType.TYPE_CLASS_TEXT
         }
-        val confInput = EditText(this).apply {
-            hint = "[Interface]\nPrivateKey = …\n\n[Peer]\n…"
-            minLines = 8
+        val textInput = EditText(this).apply {
+            hint = "kalkan://…  ya da  vless://…  ya da  [Interface]…"
+            minLines = 5
             gravity = android.view.Gravity.TOP
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             textSize = 12f
+            if (looksValid) setText(clip.trim())
         }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
             addView(nameInput)
-            addView(confInput)
+            addView(textInput)
         }
         AlertDialog.Builder(this)
-            .setTitle("Ayar metnini yapıştır")
+            .setTitle(if (looksValid) "Panodaki link bulundu" else "Bağlantı linkini yapıştır")
             .setView(box)
-            .setPositiveButton("Kaydet") { _, _ ->
-                saveProfile(nameInput.text.toString().ifBlank { "VPN" }, confInput.text.toString())
+            .setPositiveButton("Ekle") { _, _ ->
+                addProfileFromText(textInput.text.toString(), nameInput.text.toString().ifBlank { "VPN" }, nameInput.text.isNotBlank())
             }
             .setNegativeButton("Vazgeç", null)
             .show()
     }
 
-    private fun saveProfile(rawName: String, text: String) {
+    private fun addProfileFromText(text: String, name: String, forceName: Boolean = false) {
         try {
-            // Önce geçerli bir WireGuard ayarı mı diye kontrol et
-            Config.parse(text.byteInputStream())
-            val clean = rawName.replace(Regex("[^A-Za-z0-9ÇĞİÖŞÜçğıöşü _.-]"), "").trim()
-                .ifBlank { "VPN" }.take(30)
-            var file = File(profileDir, "$clean.conf")
-            var n = 2
-            while (file.exists()) { file = File(profileDir, "$clean ($n).conf"); n++ }
-            file.writeText(text.trim() + "\n")
-            prefs.edit().putString("secili", file.name).apply()
+            var p = Profiles.parse(text, name)
+            if (forceName) p = p.copy(name = name)
+            Profiles.save(this, p)
+            Engine.prefs().edit().putString("sonProfil", p.id).apply()
             loadProfiles()
-            toast("“${file.nameWithoutExtension}” eklendi")
+            AlertDialog.Builder(this)
+                .setTitle("✅ Profil eklendi")
+                .setMessage("${p.name}\nSunucu: ${p.server}\nModlar: ${p.kinds}")
+                .setPositiveButton("Tamam", null)
+                .show()
         } catch (e: Exception) {
-            showError("Bu geçerli bir WireGuard ayarı değil", e)
+            showError("Eklenemedi", e)
         }
     }
 
     private fun deleteSelected() {
-        val file = selectedProfile() ?: return
+        val p = selectedProfile() ?: return
+        if (Engine.isOn && Engine.profile?.id == p.id) {
+            toast("Önce bağlantıyı kes")
+            return
+        }
         AlertDialog.Builder(this)
-            .setMessage("“${file.nameWithoutExtension}” silinsin mi?")
+            .setMessage("“${p.name}” silinsin mi?")
             .setPositiveButton("Sil") { _, _ ->
-                file.delete()
+                Profiles.delete(this, p.id)
                 loadProfiles()
             }
             .setNegativeButton("Vazgeç", null)
             .show()
     }
 
-    // ---------- Arayüz ----------
-
-    private fun setBusy(value: Boolean, message: String? = null) {
-        busy = value
-        if (message != null) statusText.text = message
-        render()
-    }
+    // ------------------------------------------------------------ arayüz
 
     private fun render() {
-        val up = app.tunnel.state == Tunnel.State.UP
-        val hasProfiles = profiles.isNotEmpty()
-        emptyHint.visibility = if (hasProfiles) View.GONE else View.VISIBLE
-        profileSpinner.isEnabled = !up && !busy
-        connectButton.isEnabled = !busy
-        connectButton.text = if (up) "KES" else "BAĞLAN"
-        connectButton.setBackgroundResource(if (up) R.drawable.btn_on else R.drawable.btn_off)
-        if (!busy) {
-            statusText.text = if (up) "🔒 Bağlı" else "🔓 Bağlı değil"
-            statusText.setTextColor(getColor(if (up) R.color.green else R.color.grey))
+        if (!::statusText.isInitialized) return
+        val st = Engine.status
+        val p = selectedProfile()
+
+        emptyHint.visibility = if (profiles.isEmpty()) View.VISIBLE else View.GONE
+        profileInfo.text = p?.let { "Sunucu: ${it.server}  ·  Modlar: ${it.kinds}" } ?: ""
+        val locked = st == Engine.Status.ON || st == Engine.Status.CONNECTING
+        profileSpinner.isEnabled = !locked
+
+        // mod düğmeleri
+        modeButtons.forEach { (m, b) ->
+            val available = p == null || when (m) {
+                Engine.Mode.AUTO -> true
+                Engine.Mode.FAST -> p.hasFast
+                Engine.Mode.STEALTH -> p.hasStealth
+            }
+            b.isEnabled = !locked && available
+            b.alpha = if (available) 1f else 0.35f
+            b.setBackgroundResource(if (m == mode) R.drawable.mode_selected else android.R.color.transparent)
+            b.setTextColor(getColor(if (m == mode) R.color.white else R.color.grey))
         }
-        if (!up) detailText.text = selectedProfile()?.let { "Profil: ${it.nameWithoutExtension}\nSunucu: ${serverOf(it)}" } ?: ""
+        modeHint.text = when (mode) {
+            Engine.Mode.AUTO -> "Önce en hızlı yöntemi dener, hat engelliyorsa kendiliğinden Gizli moda geçer."
+            Engine.Mode.FAST -> "WireGuard: en hızlısı. Bazı hatlarda engellenebilir."
+            Engine.Mode.STEALTH -> "Reality: trafik sıradan bir web sitesine giriş gibi görünür. Engellere karşı en güçlüsü."
+        }
+
+        when (st) {
+            Engine.Status.ON -> {
+                statusText.text = "🔒 Bağlı · ${Engine.activeMode?.label} mod"
+                statusText.setTextColor(getColor(R.color.green))
+                messageText.text = Engine.profile?.name ?: ""
+                connectButton.text = "KES"
+                connectButton.setBackgroundResource(R.drawable.btn_on)
+            }
+            Engine.Status.CONNECTING -> {
+                statusText.text = "⏳ Bekleyin"
+                statusText.setTextColor(getColor(R.color.amber))
+                messageText.text = Engine.message
+                connectButton.text = "İPTAL"
+                connectButton.setBackgroundResource(R.drawable.btn_busy)
+                detailText.text = ""
+            }
+            Engine.Status.ERROR -> {
+                statusText.text = "⚠️ Bağlanılamadı"
+                statusText.setTextColor(getColor(R.color.amber))
+                messageText.text = Engine.message
+                connectButton.text = "BAĞLAN"
+                connectButton.setBackgroundResource(R.drawable.btn_off)
+                detailText.text = ""
+            }
+            Engine.Status.OFF -> {
+                statusText.text = "🔓 Bağlı değil"
+                statusText.setTextColor(getColor(R.color.grey))
+                messageText.text = ""
+                connectButton.text = "BAĞLAN"
+                connectButton.setBackgroundResource(R.drawable.btn_off)
+                detailText.text = ""
+            }
+        }
     }
 
     private fun refreshStats() {
-        if (app.tunnel.state != Tunnel.State.UP) return
+        if (!Engine.isOn) return
+        tick++
         thread {
-            val line = try {
-                val s = app.backend.getStatistics(app.tunnel)
-                var lastHs = 0L
-                for (key in s.peers()) {
-                    val p = s.peer(key) ?: continue
-                    if (p.latestHandshakeEpochMillis() > lastHs) lastHs = p.latestHandshakeEpochMillis()
-                }
-                val hs = if (lastHs <= 0L) "❌ Sunucuyla el sıkışma YOK"
-                else "✅ Son el sıkışma: ${(System.currentTimeMillis() - lastHs) / 1000} sn önce"
-                "↓ ${human(s.totalRx())}   ↑ ${human(s.totalTx())}\n$hs"
-            } catch (e: Exception) { "İstatistik okunamadı: ${e.message}" }
-            val since = prefs.getLong("baglanmaZamani", 0L)
-            val secs = if (since > 0) (System.currentTimeMillis() - since) / 1000 else 0
+            val (rx, tx) = Engine.traffic()
+            val secs = (System.currentTimeMillis() - Engine.connectedAt) / 1000
             val dur = String.format("%02d:%02d:%02d", secs / 3600, secs / 60 % 60, secs % 60)
-            val name = selectedProfile()?.nameWithoutExtension ?: ""
-            ui.post { detailText.text = "Profil: $name\nSüre: $dur\n$line" }
+            val extra = when (Engine.activeMode) {
+                Engine.Mode.FAST -> {
+                    val hs = Engine.lastHandshake()
+                    if (hs <= 0) "❌ Sunucuyla el sıkışma yok"
+                    else "✅ Son el sıkışma: ${(System.currentTimeMillis() - hs) / 1000} sn önce"
+                }
+                Engine.Mode.STEALTH -> {
+                    if (tick % 15 == 1) Engine.measurePing()
+                    if (Engine.lastPing > 0) "📶 Gecikme: ${Engine.lastPing} ms" else "📶 Gecikme ölçülüyor…"
+                }
+                else -> ""
+            }
+            ui.post {
+                if (Engine.isOn) detailText.text = "Süre: $dur\n↓ ${human(rx)}   ↑ ${human(tx)}\n$extra"
+            }
         }
     }
+
+    // ------------------------------------------------------------ test
 
     /** İnternette görünen IP adresini ve ülkeyi gösterir. Türkiye çıkıyorsa VPN çalışmıyordur. */
     private fun testConnection() {
         toast("Test ediliyor…")
+        val stealth = Engine.isOn && Engine.activeMode == Engine.Mode.STEALTH
         thread {
             val msg = try {
-                val conn = java.net.URL("https://ipwho.is/").openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
+                val url = URL("https://ipwho.is/")
+                // Uygulamanın kendisi Gizli modda tünel dışında kalır; testi tünelden geçirmek için yerel kapıyı kullan
+                val conn = (if (stealth) url.openConnection(
+                    Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", XrayConfig.SOCKS_PORT))
+                ) else url.openConnection()) as HttpURLConnection
+                conn.connectTimeout = 10000
+                conn.readTimeout = 10000
+                val t0 = System.currentTimeMillis()
                 val body = conn.inputStream.use { it.readBytes().decodeToString() }
+                val ms = System.currentTimeMillis() - t0
                 val j = org.json.JSONObject(body)
-                val country = j.optString("country", "?")
-                val ip = j.optString("ip", "?")
+                val verdict = when {
+                    !Engine.isOn -> "ℹ️ VPN kapalı, normal bağlantın:"
+                    j.optString("country_code") == "TR" -> "⚠️ Türkiye görünüyor: trafik VPN'den GEÇMİYOR."
+                    else -> "✅ VPN çalışıyor, trafik yurt dışından çıkıyor."
+                }
                 val isp = j.optJSONObject("connection")?.optString("isp", "") ?: ""
-                val verdict = if (j.optString("country_code") == "TR")
-                    "⚠️ Türkiye görünüyor: trafik VPN'den GEÇMİYOR."
-                else "✅ VPN çalışıyor, trafik yurt dışından çıkıyor."
-                "$verdict\n\nIP: $ip\nÜlke: $country\nŞirket: $isp"
+                "$verdict\n\nIP: ${j.optString("ip")}\nÜlke: ${j.optString("country")} ${j.optJSONObject("flag")?.optString("emoji") ?: ""}\nŞirket: $isp\nYanıt süresi: $ms ms"
             } catch (e: Exception) {
-                if (app.tunnel.state == Tunnel.State.UP)
-                    "❌ İnternete hiç çıkılamadı. VPN açık ama sunucuya ulaşılamıyor.\n\n" +
-                        "Başka bir sunucunun dosyasını dene ya da Wi-Fi / mobil veri arasında geçiş yap.\n\n(${e.message})"
+                if (Engine.isOn) "❌ İnternete çıkılamadı. VPN açık ama sunucuya ulaşılamıyor.\n\n(${e.message})"
                 else "❌ İnternete çıkılamadı: ${e.message}"
             }
             ui.post {
@@ -323,32 +409,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun serverOf(file: File): String = try {
-        val cfg = file.inputStream().use { Config.parse(it) }
-        cfg.peers.firstOrNull()?.endpoint?.orElse(null)?.host ?: "?"
-    } catch (e: Exception) { "?" }
+    // ------------------------------------------------------------ yardımcılar
+
+    private fun showAlwaysOnHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("Her zaman açık VPN")
+            .setMessage(
+                "Açılacak ekranda Kalkan VPN'in yanındaki ⚙️ simgesine bas:\n\n" +
+                    "• “Her zaman açık VPN” → telefon açılınca kendiliğinden bağlanır.\n" +
+                    "• “VPN olmadan bağlantıları engelle” → VPN düşerse internet de kesilir, " +
+                    "gerçek IP'n asla açığa çıkmaz (kill switch)."
+            )
+            .setPositiveButton("Ayarları aç") { _, _ -> startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
 
     private fun human(bytes: Long): String = when {
         bytes >= 1L shl 30 -> String.format("%.2f GB", bytes / (1L shl 30).toDouble())
         bytes >= 1L shl 20 -> String.format("%.1f MB", bytes / (1L shl 20).toDouble())
         bytes >= 1L shl 10 -> String.format("%.0f KB", bytes / (1L shl 10).toDouble())
         else -> "$bytes B"
-    }
-
-    private fun showHelp() {
-        AlertDialog.Builder(this)
-            .setTitle("Nasıl kullanılır?")
-            .setMessage(
-                "1) Bir WireGuard ayar dosyası (.conf) edin. Ücretsiz yol: proton.me/vpn üzerinden " +
-                    "ücretsiz hesap aç → account.protonvpn.com → Downloads → WireGuard configuration " +
-                    "→ Android, ücretsiz bir sunucu seç ve dosyayı indir.\n\n" +
-                    "2) Burada “Dosyadan ekle” ile o dosyayı seç.\n\n" +
-                    "3) BAĞLAN'a bas, ilk seferde Android izin soracak, Tamam de.\n\n" +
-                    "İpucu: “Her zaman açık VPN” ayarından bu uygulamayı seçersen telefon açılınca " +
-                    "otomatik bağlanır."
-            )
-            .setPositiveButton("Tamam", null)
-            .show()
     }
 
     private fun showError(title: String, e: Exception) {

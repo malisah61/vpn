@@ -10,12 +10,12 @@
         android:layout_height="wrap_content"
         android:gravity="center_horizontal"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:padding="22dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="8dp"
             android:text="@string/app_name"
             android:textColor="@color/white"
             android:textSize="26sp"
@@ -25,15 +25,25 @@
             android:id="@+id/statusText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:textColor="@color/grey"
-            android:textSize="18sp" />
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/messageText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:textColor="@color/grey"
+            android:textSize="13sp" />
 
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/connectButton"
-            android:layout_width="200dp"
-            android:layout_height="200dp"
-            android:layout_marginTop="32dp"
+            android:layout_width="190dp"
+            android:layout_height="190dp"
+            android:layout_marginTop="22dp"
             android:background="@drawable/btn_off"
             android:text="BAĞLAN"
             android:textColor="@color/white"
@@ -44,45 +54,98 @@
             android:id="@+id/detailText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="18dp"
             android:gravity="center"
             android:lineSpacingExtra="4dp"
             android:textColor="@color/grey"
             android:textSize="15sp" />
 
+        <!-- Mod seçimi -->
+        <TextView
+            style="@style/Label"
+            android:layout_marginTop="22dp"
+            android:text="Bağlantı modu" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:background="@drawable/field"
+            android:orientation="horizontal"
+            android:padding="4dp">
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/modeAuto"
+                style="@style/ModeButton"
+                android:text="⚡ Otomatik" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/modeFast"
+                style="@style/ModeButton"
+                android:text="🚀 Hızlı" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/modeStealth"
+                style="@style/ModeButton"
+                android:text="🥷 Gizli" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/modeHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/grey"
+            android:textSize="12sp" />
+
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/bypassSwitch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Türk siteleri VPN dışında (banka, e-Devlet)"
+            android:textColor="@color/white"
+            android:textSize="14sp" />
+
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/testButton"
             android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
             android:background="@drawable/field"
             android:text="🌍 Bağlantıyı test et"
             android:textAllCaps="false"
             android:textColor="@color/accent"
             android:textSize="15sp" />
 
+        <!-- Profiller -->
         <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
-            android:text="Profil"
-            android:textColor="@color/white"
-            android:textSize="14sp" />
+            style="@style/Label"
+            android:layout_marginTop="24dp"
+            android:text="Sunucu profili" />
 
         <Spinner
             android:id="@+id/profileSpinner"
             android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:background="@drawable/field"
             android:popupBackground="@color/card" />
+
+        <TextView
+            android:id="@+id/profileInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/grey"
+            android:textSize="12sp" />
 
         <TextView
             android:id="@+id/emptyHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Henüz profil yok. Aşağıdan bir WireGuard ayar dosyası ekle (nasıl alınır: “Nasıl kullanılır?”)."
+            android:layout_marginTop="6dp"
+            android:text="Henüz profil yok. Kendi sunucunu kurduktan sonra verdiği kalkan:// linkini “Yapıştır” ile ekle."
             android:textColor="@color/amber"
             android:textSize="13sp" />
 
@@ -93,16 +156,16 @@
             android:orientation="horizontal">
 
             <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/importFileButton"
-                style="@style/SmallButton"
-                android:layout_marginEnd="6dp"
-                android:text="Dosyadan ekle" />
-
-            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/pasteButton"
                 style="@style/SmallButton"
+                android:layout_marginEnd="6dp"
+                android:text="📋 Yapıştır" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/importFileButton"
+                style="@style/SmallButton"
                 android:layout_marginStart="6dp"
-                android:text="Yapıştır" />
+                android:text="📁 Dosyadan" />
         </LinearLayout>
 
         <LinearLayout
@@ -115,13 +178,13 @@
                 android:id="@+id/deleteButton"
                 style="@style/SmallButton"
                 android:layout_marginEnd="6dp"
-                android:text="Profili sil" />
+                android:text="🗑 Profili sil" />
 
             <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/alwaysOnButton"
                 style="@style/SmallButton"
                 android:layout_marginStart="6dp"
-                android:text="Her zaman açık" />
+                android:text="🔁 Her zaman açık" />
         </LinearLayout>
 
         <androidx.appcompat.widget.AppCompatButton
@@ -129,9 +192,17 @@
             style="@style/Widget.AppCompat.Button.Borderless"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Nasıl kullanılır?"
+            android:layout_marginTop="14dp"
+            android:text="Kendi sunucumu nasıl kurarım?"
             android:textAllCaps="false"
             android:textColor="@color/accent" />
+
+        <TextView
+            android:id="@+id/versionText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:textColor="@color/off"
+            android:textSize="11sp" />
     </LinearLayout>
 </ScrollView>

@@ -23,6 +23,18 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
+      - name: Xray çekirdeğini indir
+        env:
+          XRAY_LIB_VERSION: v26.11.26
+        run: |
+          mkdir -p app/libs
+          curl -fsSL -o app/libs/libv2ray.aar \
+            "https://github.com/2dust/AndroidLibXrayLite/releases/download/${XRAY_LIB_VERSION}/libv2ray.aar"
+          ls -la app/libs
+
+      - name: Sunucu betiğini kontrol et
+        run: bash -n sunucu/kur.sh && shellcheck -S error sunucu/kur.sh
+
       - name: APK derle
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
@@ -37,8 +49,8 @@ jobs:
       - name: Release olarak yayınla
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Kalkan VPN 1.0.${{ github.run_number }}
+          tag_name: v2.0.${{ github.run_number }}
+          name: Kalkan VPN 2.0.${{ github.run_number }}
           body: "Telefona indirip kur: KalkanVPN.apk"
           files: KalkanVPN.apk
           make_latest: true
