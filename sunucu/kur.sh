@@ -15,6 +15,10 @@
 #  Ayarlar (isteğe bağlı, ortam değişkeni olarak):
 #   SNI=www.microsoft.com   Reality'nin taklit edeceği site
 #   WG_PORT=51820           WireGuard portu
+#   KAYNAK_SINIRI=1         Başka işler de çalışan bir sunucuda Xray'i 1 çekirdek / 512 MB ile sınırla
+#
+#  Başka servislerin çalıştığı bir sunucuda (ör. ufw açık bir bot sunucusu) da güvenle çalışır:
+#  ufw varsa kurallar ufw ile eklenir, mevcut servislere ve güvenlik duvarına dokunulmaz.
 # ============================================================
 set -euo pipefail
 
@@ -34,10 +38,20 @@ command -v apt-get >/dev/null || { kirmizi "Sadece Ubuntu/Debian destekleniyor."
 
 adim "Paketler kuruluyor"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y -qq
-apt-get install -y -qq curl ca-certificates openssl wireguard wireguard-tools qrencode iptables iproute2 >/dev/null
-# Kalıcı güvenlik duvarı kuralları için (Oracle imajlarında zaten var)
-apt-get install -y -qq iptables-persistent >/dev/null 2>&1 || true
+# Kurulum sırasında başka servisler kendiliğinden yeniden başlatılmasın
+export NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l
+# Otomatik güncellemeler apt'yi kilitlemişse en fazla 10 dk bekle
+APT=(apt-get -o DPkg::Lock::Timeout=600 -y -qq)
+"${APT[@]}" update
+"${APT[@]}" install curl ca-certificates openssl wireguard wireguard-tools qrencode iptables iproute2 python3 >/dev/null
+UFW_AKTIF=0
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  UFW_AKTIF=1
+elif ! command -v ufw >/dev/null; then
+  # Kalıcı güvenlik duvarı kuralları için (Oracle imajlarında zaten var).
+  # ufw yüklü sistemlerde KURULMAZ: iptables-persistent ufw'yi kaldırır.
+  "${APT[@]}" install iptables-persistent >/dev/null 2>&1 || true
+fi
 
 adim "Sunucunun dış IP adresi bulunuyor"
 IP="$(curl -4 -fsS --max-time 10 https://api.ipify.org || curl -4 -fsS --max-time 10 https://ifconfig.me || true)"
@@ -50,7 +64,6 @@ cat > /etc/sysctl.d/99-kalkan.conf <<EOF
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.ip_forward = 1
-net.ipv6.conf.all.forwarding = 1
 net.ipv4.tcp_fastopen = 3
 net.ipv4.tcp_mtu_probing = 1
 net.ipv4.tcp_slow_start_after_idle = 0
@@ -65,7 +78,9 @@ sysctl --system >/dev/null
 yesil "Tıkanıklık denetimi: $(sysctl -n net.ipv4.tcp_congestion_control)"
 
 adim "Xray kuruluyor"
-bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install >/dev/null
+# Resmî kurulum betiği, belirli bir sürüme sabitlenmiş (sonradan değişirse habersiz farklı kod çalışmasın)
+XRAY_INSTALL_REF=9d3ad49a3294d4c1d042f1fb6a16360b4d1befd1
+bash -c "$(curl -fsSL "https://raw.githubusercontent.com/XTLS/Xray-install/$XRAY_INSTALL_REF/install-release.sh")" @ install >/dev/null
 XRAY=/usr/local/bin/xray
 [ -x "$XRAY" ] || { kirmizi "Xray kurulamadı."; exit 1; }
 yesil "$($XRAY version | head -1)"
@@ -100,6 +115,12 @@ WG_SPUB="$(echo "$WG_SPRIV" | wg pubkey)"
 WG_CPUB="$(echo "$WG_CPRIV" | wg pubkey)"
 
 adim "Xray REALITY ayarlanıyor (TCP $XRAY_PORT, $SNI kılığında)"
+DOLU="$(ss -ltnpH "sport = :$XRAY_PORT" 2>/dev/null | grep -v '"xray"' || true)"
+if [ -n "$DOLU" ]; then
+  kirmizi "TCP $XRAY_PORT başka bir program tarafından kullanılıyor, ona dokunmuyorum:"
+  echo "$DOLU"
+  exit 1
+fi
 cat > /usr/local/etc/xray/config.json <<EOF
 {
   "log": { "loglevel": "warning" },
@@ -139,6 +160,18 @@ cat > /usr/local/etc/xray/config.json <<EOF
 }
 EOF
 $XRAY run -test -config /usr/local/etc/xray/config.json >/dev/null
+if [ "${KAYNAK_SINIRI:-0}" = "1" ]; then
+  # Aynı sunucudaki diğer işleri asla yavaşlatmasın
+  mkdir -p /etc/systemd/system/xray.service.d
+  cat > /etc/systemd/system/xray.service.d/20-kalkan-sinir.conf <<EOF
+[Service]
+CPUQuota=100%
+MemoryMax=512M
+Nice=5
+EOF
+  systemctl daemon-reload
+  yesil "Kaynak sınırı: en fazla 1 çekirdek, 512 MB bellek"
+fi
 systemctl enable xray >/dev/null 2>&1
 systemctl restart xray
 
@@ -165,11 +198,16 @@ adim "Güvenlik duvarı portları açılıyor"
 ac_port() { # $1=proto $2=port
   iptables -C INPUT -p "$1" --dport "$2" -j ACCEPT 2>/dev/null || iptables -I INPUT -p "$1" --dport "$2" -j ACCEPT
 }
-ac_port tcp "$XRAY_PORT"
-ac_port udp "$WG_PORT"
-command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true
-if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
-  ufw allow "$XRAY_PORT/tcp" >/dev/null; ufw allow "$WG_PORT/udp" >/dev/null
+if [ "$UFW_AKTIF" = "1" ]; then
+  # Mevcut ufw kurallarına sadece ekleme yapılır
+  ufw allow "$XRAY_PORT/tcp" comment 'Kalkan VPN Reality' >/dev/null
+  ufw allow "$WG_PORT/udp" comment 'Kalkan VPN WireGuard' >/dev/null
+  ufw route allow in on wg0 out on "$NIC" comment 'Kalkan VPN WireGuard' >/dev/null
+  yesil "ufw: TCP $XRAY_PORT, UDP $WG_PORT ve wg0 yönlendirmesi eklendi"
+else
+  ac_port tcp "$XRAY_PORT"
+  ac_port udp "$WG_PORT"
+  if command -v netfilter-persistent >/dev/null; then netfilter-persistent save >/dev/null 2>&1 || true; fi
 fi
 
 adim "Bağlantı bilgisi hazırlanıyor"
@@ -193,6 +231,7 @@ LINK="kalkan://$(printf '%s' "$JSON" | base64 -w0 | tr '+/' '-_' | tr -d '=')"
 VLESS="vless://$UUID@$IP:$XRAY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=$SNI&fp=chrome&pbk=$XPUB&sid=$SID&type=tcp#Kalkan"
 
 OUT=/root/kalkan-baglanti.txt
+( umask 077; printf '%s\n' "$LINK" > "$STATE_DIR/link" )
 {
   echo "KALKAN VPN BAĞLANTI LİNKİ (uygulamada 'Yapıştır' ile ekle):"
   echo "$LINK"
